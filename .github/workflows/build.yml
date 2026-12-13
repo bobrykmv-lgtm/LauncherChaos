@@ -1,3 +1,4 @@
+```yaml
 name: build
 
 on:
@@ -15,7 +16,11 @@ jobs:
       - name: Extract project ZIP
         shell: pwsh
         run: |
-          $archives = Get-ChildItem -Path . -Filter "*.zip" -File -Recurse
+          $archives = Get-ChildItem -Path $env:GITHUB_WORKSPACE `
+            -Filter "*.zip" -File -Recurse |
+            Where-Object {
+              $_.FullName -notmatch '\\(\.git|node_modules|target)\\'
+            }
 
           if (-not $archives) {
             Write-Error "No ZIP archives found!"
@@ -25,15 +30,23 @@ jobs:
           foreach ($archive in $archives) {
             Write-Host "Extracting: $($archive.FullName)"
             7z x $archive.FullName -y -o"$env:GITHUB_WORKSPACE"
+            
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Failed to extract $($archive.Name)"
+              exit 1
+            }
           }
 
       - name: Find project directory
         shell: pwsh
         run: |
-          Write-Host "Searching for package.json and Cargo.toml..."
+          Write-Host "Searching for React project..."
 
-          $packageFiles = Get-ChildItem -Path $env:GITHUB_WORKSPACE `
-            -Filter "package.json" -File -Recurse |
+          $packageFiles = Get-ChildItem `
+            -Path $env:GITHUB_WORKSPACE `
+            -Filter "package.json" `
+            -File `
+            -Recurse |
             Where-Object {
               $_.FullName -notmatch '\\(node_modules|target|\.git)\\'
             }
@@ -42,18 +55,41 @@ jobs:
 
           foreach ($file in $packageFiles) {
             $directory = $file.Directory.FullName
+
+            $src = Join-Path $directory "src"
+            $tsconfig = Join-Path $directory "tsconfig.json"
             $cargo = Join-Path $directory "Cargo.toml"
 
-            if (Test-Path $cargo) {
-              $project = $directory
-              break
+            if (
+              (Test-Path $src) -and
+              (Test-Path $tsconfig) -and
+              (Test-Path $cargo)
+            ) {
+              $tsxFiles = Get-ChildItem $src -Filter "*.tsx" -File -Recurse
+
+              if ($tsxFiles.Count -gt 0) {
+                $project = $directory
+                break
+              }
             }
           }
 
           if (-not $project) {
-            Write-Host "Directory structure:"
-            Get-ChildItem -Path $env:GITHUB_WORKSPACE -Force
-            Write-Error "Could not find a directory containing both package.json and Cargo.toml."
+            Write-Host "Could not find a complete project."
+
+            Write-Host "`nFound package.json files:"
+            $packageFiles | ForEach-Object {
+              Write-Host $_.FullName
+            }
+
+            Write-Host "`nFound App.tsx files:"
+            Get-ChildItem $env:GITHUB_WORKSPACE `
+              -Filter "App.tsx" -File -Recurse |
+              ForEach-Object {
+                Write-Host $_.FullName
+              }
+
+            Write-Error "Project directory not found."
             exit 1
           }
 
@@ -62,13 +98,27 @@ jobs:
             $project
           )
 
-          Write-Host "Project directory: $project"
+          Write-Host "`nSelected project: $project"
           Write-Host "Relative path: $relative"
 
           "PROJECT_DIR=$relative" >> $env:GITHUB_ENV
 
-          Write-Host "Project files:"
-          Get-ChildItem -Path $project -Force
+      - name: Debug project structure
+        shell: pwsh
+        run: |
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_DIR
+
+          Write-Host "PROJECT_DIR: $env:PROJECT_DIR"
+
+          Write-Host "`nProject files:"
+          Get-ChildItem $project -Force
+
+          Write-Host "`nSource files:"
+          Get-ChildItem (Join-Path $project "src") -File -Recurse |
+            Select-Object -First 50 -ExpandProperty FullName
+
+          Write-Host "`nTypeScript configuration:"
+          Get-Content (Join-Path $project "tsconfig.json")
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -78,7 +128,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install dependencies
+      - name: Install frontend dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: npm ci
 
@@ -100,3 +150,4 @@ jobs:
           name: ChaosLauncher-setup
           path: ${{ env.PROJECT_DIR }}/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+```
