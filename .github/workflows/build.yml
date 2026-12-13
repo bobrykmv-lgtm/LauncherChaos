@@ -1,4 +1,3 @@
-```yaml
 name: build
 
 on:
@@ -150,4 +149,3 @@ jobs:
           name: ChaosLauncher-setup
           path: ${{ env.PROJECT_DIR }}/target/release/bundle/nsis/*.exe
           if-no-files-found: error
-```
